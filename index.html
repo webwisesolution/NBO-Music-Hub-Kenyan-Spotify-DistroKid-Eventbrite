@@ -1,0 +1,562 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=yes">
+  <title>NBO Music Hub | Kenyan Spotify + DistroKid + Eventbrite</title>
+  <!-- Tailwind CSS + Font Awesome -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0-beta3/css/all.min.css">
+  <style>
+    /* custom player & transitions */
+    body { background: #0a0c10; }
+    .glass-card { background: rgba(18, 22, 28, 0.9); backdrop-filter: blur(2px); border: 1px solid rgba(255,255,255,0.05); }
+    .player-progress { transition: width 0.1s linear; }
+    ::-webkit-scrollbar { width: 5px; }
+    ::-webkit-scrollbar-track { background: #1e1e2a; }
+    ::-webkit-scrollbar-thumb { background: #f59e0b; border-radius: 10px; }
+    .track-item:hover { background: #2a2e3a; transform: translateX(4px); transition: all 0.2s; }
+    button:active { transform: scale(0.97); }
+  </style>
+</head>
+<body class="text-gray-200 font-sans antialiased">
+
+  <!-- MAIN APP CONTAINER -->
+  <div id="app-root" class="min-h-screen flex flex-col"></div>
+
+  <script>
+    // ----------------------------- MOCK DATABASE (localStorage) ---------------------------------
+    const STORAGE_KEYS = {
+      USERS: 'nbomusic_users',
+      TRACKS: 'nbomusic_tracks',
+      EVENTS: 'nbomusic_events',
+      SUBSCRIPTIONS: 'nbomusic_subs',
+      TICKETS: 'nbomusic_tickets'
+    };
+
+    // royalty rates
+    const STREAM_ROYALTY = 0.0035;    // $0.0035 per stream
+    const SUBSCRIPTION_FEE = 5.99;    // monthly fan sub price
+    const ARTIST_SUB_SHARE = 0.75;    // 75% to artist
+    const TICKET_PLATFORM_FEE = 0.10; // artist gets 90%
+
+    // Helper: load or init data
+    function loadData() {
+      return {
+        users: JSON.parse(localStorage.getItem(STORAGE_KEYS.USERS) || '[]'),
+        tracks: JSON.parse(localStorage.getItem(STORAGE_KEYS.TRACKS) || '[]'),
+        events: JSON.parse(localStorage.getItem(STORAGE_KEYS.EVENTS) || '[]'),
+        subscriptions: JSON.parse(localStorage.getItem(STORAGE_KEYS.SUBSCRIPTIONS) || '[]'),
+        tickets: JSON.parse(localStorage.getItem(STORAGE_KEYS.TICKETS) || '[]')
+      };
+    }
+
+    function saveData(key, data) {
+      localStorage.setItem(key, JSON.stringify(data));
+    }
+
+    // seed demo data if empty
+    function seedInitialData() {
+      let { users, tracks, events, subscriptions, tickets } = loadData();
+      if (users.length === 0) {
+        // artist demo (Kenyan Vibes)
+        const artistUser = {
+          id: 'u1', email: 'artist@kenyanbeats.com', password: 'demo123', role: 'artist',
+          artistProfile: { artistName: 'Kenyan Beats', bio: 'Afro-fusion & Gengetone pioneer', subscriptionPrice: SUBSCRIPTION_FEE, totalRoyalties: 124.50, profilePic: '🎤' },
+          onboarded: true
+        };
+        const fanUser = {
+          id: 'u2', email: 'fan@nairobi.com', password: 'demo123', role: 'fan',
+          fanProfile: { name: 'Fan Wamambo', favGenres: 'Afro' }
+        };
+        users = [artistUser, fanUser];
+        saveData(STORAGE_KEYS.USERS, users);
+
+        // demo tracks
+        const demoAudio = 'https://www.soundhelix.com/examples/mp3/SoundHelix-Song-1.mp3';
+        tracks = [
+          { id: 't1', title: 'Nairobi Nights', artistId: 'u1', artistName: 'Kenyan Beats', genre: 'Afrobeat', fileURL: demoAudio, playCount: 2840, coverArt: '🌃', uploadedAt: Date.now() },
+          { id: 't2', title: 'Sheng Melody', artistId: 'u1', artistName: 'Kenyan Beats', genre: 'Gengetone', fileURL: demoAudio, playCount: 1520, coverArt: '🎧', uploadedAt: Date.now() }
+        ];
+        saveData(STORAGE_KEYS.TRACKS, tracks);
+
+        // events
+        events = [
+          { id: 'e1', artistId: 'u1', artistName: 'Kenyan Beats', title: 'Afro Fire Fest', date: '2025-06-15T19:00:00', location: 'Uhuru Gardens, Nairobi', price: 25.00, totalTickets: 500, ticketsAvailable: 320, createdAt: Date.now() }
+        ];
+        saveData(STORAGE_KEYS.EVENTS, events);
+
+        // subscription (fan subscribes to artist)
+        subscriptions = [
+          { id: 'sub1', fanId: 'u2', artistId: 'u1', startDate: Date.now() - 86400000, amountPerMonth: SUBSCRIPTION_FEE, active: true }
+        ];
+        saveData(STORAGE_KEYS.SUBSCRIPTIONS, subscriptions);
+
+        // tickets purchased
+        tickets = [
+          { id: 'tick1', eventId: 'e1', fanId: 'u2', quantity: 2, totalPrice: 50, purchasedAt: Date.now() }
+        ];
+        saveData(STORAGE_KEYS.TICKETS, tickets);
+      }
+    }
+
+    // global state
+    let currentUser = null;
+    let audioPlayer = null;
+    let currentTrackId = null;
+    let isPlaying = false;
+
+    // helper to recompute artist royalties (streams + subscriptions + ticket sales)
+    function computeArtistRoyalties(artistId) {
+      const { tracks, subscriptions, tickets, events, users } = loadData();
+      const artistTracks = tracks.filter(t => t.artistId === artistId);
+      const streamRevenue = artistTracks.reduce((sum, t) => sum + (t.playCount * STREAM_ROYALTY), 0);
+      
+      // active subscriptions to this artist
+      const activeSubs = subscriptions.filter(s => s.artistId === artistId && s.active === true);
+      const subRevenue = activeSubs.length * SUBSCRIPTION_FEE * ARTIST_SUB_SHARE;
+      
+      // ticket sales: find events by artist, sum ticket revenue (artist gets 90%)
+      const artistEvents = events.filter(e => e.artistId === artistId);
+      let ticketRevenue = 0;
+      const allTickets = tickets;
+      artistEvents.forEach(event => {
+        const eventTickets = allTickets.filter(t => t.eventId === event.id);
+        const totalSoldValue = eventTickets.reduce((sum, t) => sum + t.totalPrice, 0);
+        ticketRevenue += totalSoldValue * 0.90; // 90% to artist
+      });
+      
+      const total = streamRevenue + subRevenue + ticketRevenue;
+      return { streamRevenue, subRevenue, ticketRevenue, total };
+    }
+
+    // update artist total royalties in user object
+    function updateArtistRoyaltyInUser(artistId) {
+      let { users } = loadData();
+      const royalties = computeArtistRoyalties(artistId);
+      const artistIdx = users.findIndex(u => u.id === artistId && u.role === 'artist');
+      if (artistIdx !== -1) {
+        if (!users[artistIdx].artistProfile) users[artistIdx].artistProfile = {};
+        users[artistIdx].artistProfile.totalRoyalties = royalties.total;
+        users[artistIdx].artistProfile.royaltyBreakdown = royalties;
+        saveData(STORAGE_KEYS.USERS, users);
+        if (currentUser && currentUser.id === artistId) {
+          currentUser = users[artistIdx];
+        }
+      }
+      return royalties;
+    }
+
+    // record a stream
+    function recordStream(trackId) {
+      let { tracks } = loadData();
+      const trackIdx = tracks.findIndex(t => t.id === trackId);
+      if (trackIdx !== -1) {
+        tracks[trackIdx].playCount = (tracks[trackIdx].playCount || 0) + 1;
+        saveData(STORAGE_KEYS.TRACKS, tracks);
+        // update artist royalties after stream
+        const artistId = tracks[trackIdx].artistId;
+        updateArtistRoyaltyInUser(artistId);
+        return true;
+      }
+      return false;
+    }
+
+    // upload track (music uploads)
+    function uploadTrack(artistId, artistName, title, genre, audioFile) {
+      return new Promise((resolve) => {
+        const fileURL = URL.createObjectURL(audioFile);
+        const newTrack = {
+          id: 't_' + Date.now() + '_' + Math.random().toString(36).substr(2, 6),
+          title: title,
+          artistId: artistId,
+          artistName: artistName,
+          genre: genre,
+          fileURL: fileURL,
+          playCount: 0,
+          coverArt: '🎵',
+          uploadedAt: Date.now()
+        };
+        let { tracks } = loadData();
+        tracks.push(newTrack);
+        saveData(STORAGE_KEYS.TRACKS, tracks);
+        resolve(newTrack);
+      });
+    }
+
+    // create event (ticketing)
+    function createEvent(artistId, artistName, title, date, location, price, totalTickets) {
+      let { events } = loadData();
+      const newEvent = {
+        id: 'ev_' + Date.now(),
+        artistId, artistName, title, date, location,
+        price: parseFloat(price),
+        totalTickets: parseInt(totalTickets),
+        ticketsAvailable: parseInt(totalTickets),
+        createdAt: Date.now()
+      };
+      events.push(newEvent);
+      saveData(STORAGE_KEYS.EVENTS, events);
+      return newEvent;
+    }
+
+    // purchase tickets
+    function purchaseTicket(eventId, fanId, quantity) {
+      let { events, tickets } = loadData();
+      const eventIdx = events.findIndex(e => e.id === eventId);
+      if (eventIdx === -1) return { success: false, msg: 'Event not found' };
+      const event = events[eventIdx];
+      if (event.ticketsAvailable < quantity) return { success: false, msg: 'Not enough tickets' };
+      event.ticketsAvailable -= quantity;
+      events[eventIdx] = event;
+      const newTicket = {
+        id: 'tick_' + Date.now(),
+        eventId, fanId, quantity,
+        totalPrice: quantity * event.price,
+        purchasedAt: Date.now()
+      };
+      tickets.push(newTicket);
+      saveData(STORAGE_KEYS.EVENTS, events);
+      saveData(STORAGE_KEYS.TICKETS, tickets);
+      // update artist royalties (ticket revenue)
+      updateArtistRoyaltyInUser(event.artistId);
+      return { success: true, msg: `Purchased ${quantity} ticket(s)!` };
+    }
+
+    // fan subscription
+    function toggleSubscription(fanId, artistId) {
+      let { subscriptions } = loadData();
+      const existing = subscriptions.find(s => s.fanId === fanId && s.artistId === artistId);
+      if (existing) {
+        existing.active = !existing.active;
+        saveData(STORAGE_KEYS.SUBSCRIPTIONS, subscriptions);
+        updateArtistRoyaltyInUser(artistId);
+        return { success: true, msg: existing.active ? 'Subscription activated' : 'Subscription cancelled' };
+      } else {
+        const newSub = {
+          id: 'sub_' + Date.now(),
+          fanId, artistId,
+          startDate: Date.now(),
+          amountPerMonth: SUBSCRIPTION_FEE,
+          active: true
+        };
+        subscriptions.push(newSub);
+        saveData(STORAGE_KEYS.SUBSCRIPTIONS, subscriptions);
+        updateArtistRoyaltyInUser(artistId);
+        return { success: true, msg: 'Subscribed successfully!' };
+      }
+    }
+
+    // helpers for rendering
+    function renderLogin() {
+      const root = document.getElementById('app-root');
+      root.innerHTML = `
+        <div class="min-h-screen flex items-center justify-center bg-gradient-to-br from-gray-900 to-black p-4">
+          <div class="glass-card rounded-2xl p-8 w-full max-w-md shadow-2xl border border-amber-500/20">
+            <div class="text-center mb-8">
+              <i class="fas fa-head-side-music text-5xl text-amber-500"></i>
+              <h1 class="text-3xl font-bold mt-3">NBO Music Hub</h1>
+              <p class="text-gray-400 mt-1">Kenyan Spotify + DistroKid + Eventbrite</p>
+            </div>
+            <div class="space-y-4">
+              <input type="email" id="login-email" placeholder="Email (artist@kenyanbeats.com / fan@nairobi.com)" class="w-full p-3 rounded-xl bg-gray-800 border border-gray-700 focus:border-amber-500 outline-none">
+              <input type="password" id="login-password" placeholder="Password (demo123)" class="w-full p-3 rounded-xl bg-gray-800 border border-gray-700 focus:border-amber-500 outline-none">
+              <button id="login-btn" class="w-full bg-amber-600 hover:bg-amber-500 py-3 rounded-xl font-semibold transition-all">Login</button>
+              <div class="relative my-4"><div class="absolute inset-0 flex items-center"><div class="w-full border-t border-gray-700"></div></div><div class="relative flex justify-center text-xs"><span class="bg-gray-900 px-2">OR</span></div></div>
+              <div class="flex gap-2">
+                <select id="signup-role" class="bg-gray-800 rounded-xl p-3 border border-gray-700 flex-1">
+                  <option value="artist">🎤 Artist</option>
+                  <option value="fan">🎧 Fan</option>
+                </select>
+                <input id="signup-email" placeholder="Email" class="bg-gray-800 rounded-xl p-3 border border-gray-700 flex-1">
+                <button id="signup-btn" class="bg-gray-700 hover:bg-gray-600 px-4 rounded-xl"><i class="fas fa-user-plus"></i></button>
+              </div>
+              <p class="text-xs text-center text-gray-500 mt-4">Demo: artist@kenyanbeats.com / fan@nairobi.com  (pw: demo123)</p>
+            </div>
+          </div>
+        </div>
+      `;
+      document.getElementById('login-btn').addEventListener('click', () => {
+        const email = document.getElementById('login-email').value;
+        const pwd = document.getElementById('login-password').value;
+        const { users } = loadData();
+        const user = users.find(u => u.email === email && u.password === pwd);
+        if (user) {
+          currentUser = user;
+          if (user.role === 'artist' && !user.onboarded) {
+            // onboarding trigger
+            renderArtistOnboarding();
+          } else {
+            renderMainDashboard();
+          }
+        } else {
+          alert('Invalid credentials, use demo accounts');
+        }
+      });
+      document.getElementById('signup-btn').addEventListener('click', () => {
+        const email = document.getElementById('signup-email').value;
+        const role = document.getElementById('signup-role').value;
+        if (!email) return alert('Enter email');
+        let { users } = loadData();
+        if (users.find(u => u.email === email)) return alert('User exists, login instead');
+        const newUser = {
+          id: 'u_' + Date.now(),
+          email, password: 'demo123', role: role,
+          onboarded: false
+        };
+        if (role === 'artist') {
+          newUser.artistProfile = { artistName: '', bio: '', subscriptionPrice: SUBSCRIPTION_FEE, totalRoyalties: 0 };
+        } else {
+          newUser.fanProfile = { name: email.split('@')[0] };
+          newUser.onboarded = true;
+        }
+        users.push(newUser);
+        saveData(STORAGE_KEYS.USERS, users);
+        currentUser = newUser;
+        if (role === 'artist') renderArtistOnboarding();
+        else renderMainDashboard();
+      });
+    }
+
+    function renderArtistOnboarding() {
+      const root = document.getElementById('app-root');
+      root.innerHTML = `
+        <div class="min-h-screen flex items-center justify-center bg-black p-4">
+          <div class="max-w-lg w-full glass-card rounded-2xl p-8">
+            <h2 class="text-2xl font-bold mb-2">🎤 Artist Onboarding</h2>
+            <p class="text-gray-400 mb-6">Complete your profile to start earning royalties & upload music</p>
+            <div class="space-y-4">
+              <input id="artist-name" placeholder="Stage Name *" class="w-full p-3 rounded-xl bg-gray-800 border border-gray-700">
+              <textarea id="artist-bio" placeholder="Bio (genre, influences...)" rows="3" class="w-full p-3 rounded-xl bg-gray-800 border border-gray-700"></textarea>
+              <button id="complete-onboard" class="w-full bg-amber-600 py-3 rounded-xl font-bold">Launch Artist Hub</button>
+            </div>
+          </div>
+        </div>
+      `;
+      document.getElementById('complete-onboard').addEventListener('click', () => {
+        const name = document.getElementById('artist-name').value;
+        const bio = document.getElementById('artist-bio').value;
+        if (!name) return alert('Stage name required');
+        let { users } = loadData();
+        const idx = users.findIndex(u => u.id === currentUser.id);
+        if (idx !== -1) {
+          users[idx].artistProfile = { artistName: name, bio: bio, subscriptionPrice: SUBSCRIPTION_FEE, totalRoyalties: 0 };
+          users[idx].onboarded = true;
+          saveData(STORAGE_KEYS.USERS, users);
+          currentUser = users[idx];
+          renderMainDashboard();
+        }
+      });
+    }
+
+    // Global streaming audio bar
+    function initAudioPlayer() {
+      if (!audioPlayer) {
+        audioPlayer = new Audio();
+        audioPlayer.addEventListener('ended', () => {
+          if (currentTrackId) {
+            recordStream(currentTrackId);
+            renderMainDashboard(); // refresh ui & royalties
+          }
+          isPlaying = false;
+          updatePlayPauseUI();
+        });
+      }
+    }
+
+    function updatePlayPauseUI() {
+      const playIcon = document.getElementById('global-play-icon');
+      if (playIcon) playIcon.className = isPlaying ? 'fas fa-pause-circle text-3xl text-amber-500' : 'fas fa-play-circle text-3xl text-amber-500';
+    }
+
+    function playTrack(trackId, trackUrl, title) {
+      initAudioPlayer();
+      if (currentTrackId === trackId && !audioPlayer.paused) {
+        audioPlayer.pause();
+        isPlaying = false;
+        updatePlayPauseUI();
+      } else {
+        if (currentTrackId && currentTrackId !== trackId && !audioPlayer.paused) {
+          // record previous stream if changed before end? optional: but record on end is fine.
+        }
+        audioPlayer.src = trackUrl;
+        audioPlayer.play().catch(e => console.log);
+        currentTrackId = trackId;
+        isPlaying = true;
+        updatePlayPauseUI();
+        document.getElementById('now-playing-title').innerText = title || 'Now playing';
+      }
+    }
+
+    function renderMainDashboard() {
+      if (!currentUser) return renderLogin();
+      if (currentUser.role === 'artist') renderArtistDashboard();
+      else renderFanDashboard();
+    }
+
+    // Artist Dashboard (full ecosystem)
+    function renderArtistDashboard() {
+      const artist = currentUser;
+      const profile = artist.artistProfile;
+      const royalties = computeArtistRoyalties(artist.id);
+      const { tracks, events, subscriptions } = loadData();
+      const myTracks = tracks.filter(t => t.artistId === artist.id);
+      const myEvents = events.filter(e => e.artistId === artist.id);
+      const fanSubs = subscriptions.filter(s => s.artistId === artist.id && s.active);
+      
+      const root = document.getElementById('app-root');
+      root.innerHTML = `
+        <div class="max-w-7xl mx-auto px-4 py-6 w-full">
+          <div class="flex flex-wrap justify-between items-center mb-6 gap-3">
+            <div><h1 class="text-3xl font-extrabold"><i class="fas fa-microphone-alt text-amber-500"></i> ${profile.artistName || 'Artist'} Dashboard</h1><p class="text-gray-400">${profile.bio || 'Kenyan music creator'}</p></div>
+            <button id="logout-btn" class="bg-gray-800 px-5 py-2 rounded-full hover:bg-gray-700"><i class="fas fa-sign-out-alt"></i> Exit</button>
+          </div>
+          <!-- Royalty panel -->
+          <div class="grid md:grid-cols-4 gap-4 mb-8">
+            <div class="glass-card p-4 rounded-2xl"><i class="fas fa-headphones text-blue-400"></i><p class="text-sm">Stream Royalty</p><p class="text-2xl font-bold">$${royalties.streamRevenue.toFixed(2)}</p></div>
+            <div class="glass-card p-4 rounded-2xl"><i class="fas fa-users text-purple-400"></i><p class="text-sm">Subscriptions</p><p class="text-2xl font-bold">$${royalties.subRevenue.toFixed(2)}</p></div>
+            <div class="glass-card p-4 rounded-2xl"><i class="fas fa-ticket-alt text-green-400"></i><p class="text-sm">Ticket Sales</p><p class="text-2xl font-bold">$${royalties.ticketRevenue.toFixed(2)}</p></div>
+            <div class="glass-card p-4 rounded-2xl border border-amber-500/30"><i class="fas fa-chart-line text-amber-400"></i><p class="text-sm">Total Royalties</p><p class="text-3xl font-extrabold text-amber-400">$${royalties.total.toFixed(2)}</p></div>
+          </div>
+
+          <!-- TABS -->
+          <div class="flex border-b border-gray-800 mb-6 gap-6">
+            <button class="tab-btn active-tab text-amber-500 pb-2" data-tab="music">🎵 Music Uploads</button>
+            <button class="tab-btn" data-tab="events">📅 Events & Ticketing</button>
+            <button class="tab-btn" data-tab="fans">💎 Fan Subscriptions</button>
+          </div>
+
+          <div id="music-tab" class="tab-content">
+            <div class="glass-card p-5 rounded-2xl mb-6">
+              <h3 class="text-xl font-semibold mb-3"><i class="fas fa-cloud-upload-alt"></i> Upload New Track</h3>
+              <div class="grid md:grid-cols-3 gap-3">
+                <input id="track-title" placeholder="Song title" class="bg-gray-800 p-2 rounded-xl">
+                <input id="track-genre" placeholder="Genre (e.g. Afrobeat)" class="bg-gray-800 p-2 rounded-xl">
+                <input type="file" id="track-file" accept="audio/*" class="bg-gray-800 p-2 rounded-xl text-sm">
+                <button id="upload-track-btn" class="bg-amber-600 py-2 rounded-xl col-span-3">Upload Music</button>
+              </div>
+            </div>
+            <div class="space-y-2"><h4 class="font-bold">Your Tracks (${myTracks.length})</h4>${myTracks.map(t => `<div class="flex justify-between items-center bg-gray-800/50 p-3 rounded-xl"><span><i class="fas fa-music"></i> ${t.title} (${t.genre}) - streams: ${t.playCount}</span><span class="text-amber-400">$${(t.playCount * STREAM_ROYALTY).toFixed(2)}</span></div>`).join('') || '<p class="text-gray-500">No tracks uploaded</p>'}</div>
+          </div>
+
+          <div id="events-tab" class="tab-content hidden">
+            <div class="glass-card p-5 rounded-2xl mb-6">
+              <h3 class="text-xl font-semibold">🎟️ Create Event</h3>
+              <div class="grid md:grid-cols-2 gap-3 mt-2">
+                <input id="event-title" placeholder="Event Name" class="bg-gray-800 p-2 rounded"><input id="event-date" type="datetime-local" class="bg-gray-800 p-2 rounded"><input id="event-location" placeholder="Venue" class="bg-gray-800 p-2 rounded"><input id="event-price" type="number" placeholder="Price $" class="bg-gray-800 p-2 rounded"><input id="event-tickets" type="number" placeholder="Total tickets" class="bg-gray-800 p-2 rounded"><button id="create-event-btn" class="bg-green-700 col-span-2 py-2 rounded">Create Event</button>
+              </div>
+            </div>
+            <div class="space-y-3">${myEvents.map(ev => `<div class="bg-gray-800 p-3 rounded-xl"><div class="flex justify-between"><span class="font-bold">${ev.title}</span><span>$${ev.price}</span></div><div>📍 ${ev.location} | ${new Date(ev.date).toLocaleString()} | 🎟️ ${ev.ticketsAvailable}/${ev.totalTickets} left</div></div>`).join('') || '<p>No events created</p>'}</div>
+          </div>
+
+          <div id="fans-tab" class="tab-content hidden">
+            <div class="glass-card p-5 rounded-2xl"><h3 class="text-xl">Active Subscribers: ${fanSubs.length}</h3><p class="text-gray-300">Monthly sub revenue: $${(fanSubs.length * SUBSCRIPTION_FEE * ARTIST_SUB_SHARE).toFixed(2)}</p><i class="fas fa-heart text-pink-500"></i> Loyal fans power your royalties!</div>
+          </div>
+          <!-- Global Player Footer -->
+          <div class="fixed bottom-0 left-0 right-0 bg-black/90 border-t border-gray-800 p-3 flex items-center justify-between backdrop-blur z-50"><div><i class="fas fa-play-circle text-amber-500"></i> <span id="now-playing-title" class="text-sm ml-2">No track playing</span></div><button id="global-player-stop" class="bg-gray-800 px-4 py-1 rounded-full text-xs">⏹️ Stop</button></div>
+        </div>
+      `;
+      attachArtistEvents();
+      attachGlobalPlayer();
+      setupTabs();
+    }
+
+    function attachArtistEvents() {
+      document.getElementById('upload-track-btn')?.addEventListener('click', async () => {
+        const title = document.getElementById('track-title').value;
+        const genre = document.getElementById('track-genre').value;
+        const file = document.getElementById('track-file').files[0];
+        if (!title || !file) return alert('Title & audio file needed');
+        await uploadTrack(currentUser.id, currentUser.artistProfile.artistName, title, genre, file);
+        renderArtistDashboard();
+      });
+      document.getElementById('create-event-btn')?.addEventListener('click', () => {
+        const title = document.getElementById('event-title').value;
+        const date = document.getElementById('event-date').value;
+        const location = document.getElementById('event-location').value;
+        const price = document.getElementById('event-price').value;
+        const tickets = document.getElementById('event-tickets').value;
+        if (!title || !date || !location || !price || !tickets) return alert('Fill all fields');
+        createEvent(currentUser.id, currentUser.artistProfile.artistName, title, date, location, price, tickets);
+        renderArtistDashboard();
+      });
+      document.getElementById('logout-btn').addEventListener('click', () => { currentUser = null; if(audioPlayer) audioPlayer.pause(); renderLogin(); });
+    }
+
+    function renderFanDashboard() {
+      const { tracks, users, events, subscriptions, tickets } = loadData();
+      const artists = users.filter(u => u.role === 'artist' && u.onboarded);
+      const fanId = currentUser.id;
+      const mySubs = subscriptions.filter(s => s.fanId === fanId && s.active);
+      const purchasedTickets = tickets.filter(t => t.fanId === fanId);
+      
+      const root = document.getElementById('app-root');
+      root.innerHTML = `
+        <div class="max-w-7xl mx-auto px-4 py-6">
+          <div class="flex justify-between items-center mb-6"><h1 class="text-3xl font-bold"><i class="fas fa-head-side-headphones text-amber-500"></i> Fan Hub | Stream & Support</h1><button id="fan-logout" class="bg-gray-800 px-4 py-2 rounded-full">Logout</button></div>
+          <!-- Streaming player section -->
+          <div class="glass-card p-4 rounded-2xl mb-8"><h2 class="text-xl font-semibold"><i class="fas fa-stream"></i> Streaming Platform</h2><div id="track-list" class="grid gap-3 mt-3 max-h-80 overflow-y-auto">${tracks.map(track => `<div class="track-item flex justify-between items-center bg-gray-800/60 p-3 rounded-xl cursor-pointer" data-track-id="${track.id}" data-track-url="${track.fileURL}" data-track-title="${track.title} - ${track.artistName}"><span><i class="fas fa-music"></i> ${track.title} - ${track.artistName} (${track.genre}) 🎧 ${track.playCount} plays</span><i class="fas fa-play-circle text-amber-500 text-xl"></i></div>`).join('')}</div></div>
+
+          <!-- Artists & Subscriptions -->
+          <div class="grid md:grid-cols-2 gap-6">
+            <div class="glass-card p-5 rounded-2xl"><h3 class="text-xl font-bold"><i class="fas fa-crown"></i> Artists & Subscriptions</h3>${artists.map(artist => { const isSubbed = mySubs.some(s => s.artistId === artist.id); return `<div class="flex justify-between items-center border-b border-gray-700 py-2"><span><span class="font-bold">${artist.artistProfile?.artistName}</span><p class="text-xs">${artist.artistProfile?.bio?.slice(0,60)}</p></span><button class="sub-artist-btn px-3 py-1 rounded-full ${isSubbed ? 'bg-red-800' : 'bg-amber-600'}" data-artist-id="${artist.id}">${isSubbed ? 'Subscribed ✓' : 'Subscribe $5.99/mo'}</button></div>`}).join('')}</div>
+            <div class="glass-card p-5 rounded-2xl"><h3><i class="fas fa-ticket"></i> Upcoming Events</h3>${events.map(ev => `<div class="bg-gray-800/40 p-3 rounded-lg my-2"><div class="font-bold">${ev.title} - ${ev.artistName}</div><div>📍 ${ev.location} | 🎟️ $${ev.price} | avail: ${ev.ticketsAvailable}</div><button class="buy-ticket-btn bg-green-700 text-xs px-3 py-1 rounded-full mt-1" data-event-id="${ev.id}" data-price="${ev.price}">Buy Ticket</button></div>`).join('')}</div>
+          </div>
+          <div class="mt-6 glass-card p-4 rounded-2xl"><h4>📌 My Subscriptions: ${mySubs.length} active</h4><h4>🎫 My Tickets: ${purchasedTickets.length} events booked</h4></div>
+          <div class="fixed bottom-0 left-0 right-0 bg-black/90 border-t border-gray-800 p-3 flex items-center justify-between"><div><i class="fas fa-play-circle text-amber-500"></i> <span id="now-playing-title" class="text-sm ml-2">No track</span></div><button id="global-stop-fan" class="bg-gray-800 px-4 py-1 rounded-full text-xs">Stop</button></div>
+        </div>
+      `;
+      // track streaming events
+      document.querySelectorAll('.track-item').forEach(el => {
+        el.addEventListener('click', (e) => {
+          const trackId = el.dataset.trackId;
+          const trackUrl = el.dataset.trackUrl;
+          const title = el.dataset.trackTitle;
+          playTrack(trackId, trackUrl, title);
+          // record stream when track ends handled by audio ended
+        });
+      });
+      document.querySelectorAll('.sub-artist-btn').forEach(btn => {
+        btn.addEventListener('click', (e) => {
+          const artistId = btn.dataset.artistId;
+          toggleSubscription(currentUser.id, artistId);
+          renderFanDashboard();
+        });
+      });
+      document.querySelectorAll('.buy-ticket-btn').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const eventId = btn.dataset.eventId;
+          const qty = prompt('How many tickets?', '1');
+          if (qty && !isNaN(parseInt(qty))) {
+            const res = purchaseTicket(eventId, currentUser.id, parseInt(qty));
+            alert(res.msg);
+            renderFanDashboard();
+          }
+        });
+      });
+      document.getElementById('fan-logout').addEventListener('click', () => { currentUser = null; if(audioPlayer) audioPlayer.pause(); renderLogin(); });
+      attachGlobalPlayer();
+    }
+
+    function attachGlobalPlayer() {
+      const stopBtn = document.querySelector('#global-player-stop, #global-stop-fan');
+      if (stopBtn) stopBtn.addEventListener('click', () => { if(audioPlayer) { audioPlayer.pause(); isPlaying = false; updatePlayPauseUI(); } });
+    }
+    function setupTabs() {
+      document.querySelectorAll('.tab-btn').forEach(btn => {
+        btn.addEventListener('click', () => {
+          document.querySelectorAll('.tab-content').forEach(tc => tc.classList.add('hidden'));
+          document.getElementById(`${btn.dataset.tab}-tab`).classList.remove('hidden');
+          document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('text-amber-500', 'border-b-2', 'border-amber-500'));
+          btn.classList.add('text-amber-500', 'border-b-2', 'border-amber-500');
+        });
+      });
+    }
+
+    // BOOTSTRAP
+    seedInitialData();
+    renderLogin();
+    initAudioPlayer();
+  </script>
+</body>
+</html>
